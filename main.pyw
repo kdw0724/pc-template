@@ -33,11 +33,14 @@ import urllib.request
 from pathlib import Path
 
 APP_TITLE = "PC Template"
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 DEFAULT_REPO = "kdw0724/my-secrets"
 REPO_SLUG = Path(__file__).resolve().parent.name or "app"
 CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "pc-template-apps" / REPO_SLUG
 CONFIG_PATH = CONFIG_DIR / "config.json"
+# 이 템플릿으로 만든 모든 PC 앱이 함께 쓰는 공용 토큰 파일(사용자 홈 디렉터리, 이 PC 밖으로 나가지 않음).
+# 어느 한 앱에서 토큰을 입력·동기화하면 여기 저장되고, 다른 앱은 다음 실행 때 자동으로 읽어 쓴다.
+GLOBAL_CONFIG_PATH = Path.home() / ".kdw_global_config.json"
 
 # ---------- 로컬 설정 (localStorage 대응, 이 PC 밖으로 나가지 않음) ----------
 
@@ -70,13 +73,38 @@ def gh_cli_token():
         return ""
 
 
+def load_global_token():
+    try:
+        return str(json.loads(GLOBAL_CONFIG_PATH.read_text("utf-8")).get("token", "")).strip()
+    except Exception:
+        return ""
+
+
+def save_global_token(token):
+    try:
+        GLOBAL_CONFIG_PATH.write_text(
+            json.dumps({"token": token}, ensure_ascii=False, indent=2), "utf-8"
+        )
+    except Exception:
+        pass
+
+
 def get_token(config):
-    return (
+    """공용 토큰 파일 → 환경변수 → 이 앱 설정 → gh CLI 순서로 찾는다.
+    찾은 토큰이 아직 공용 파일에 없으면(다른 경로로 얻은 것이면) 공용 파일에 저장해
+    다음부터는 이 템플릿의 다른 모든 앱이 바로 재사용하게 한다."""
+    shared = load_global_token()
+    if shared:
+        return shared
+    token = (
         os.environ.get("GITHUB_TOKEN")
         or os.environ.get("GH_TOKEN")
         or config.get("token", "")
         or gh_cli_token()
     )
+    if token:
+        save_global_token(token)
+    return token
 
 
 def parse_owner_repo(url, default=DEFAULT_REPO):
@@ -272,7 +300,9 @@ class SettingsWindow:
     def _section_sync(self):
         f = self._frame("비공개 저장소 동기화")
         self.repo_var = (ctk.StringVar if HAS_CTK else tk.StringVar)(value=self.config.get("repo", DEFAULT_REPO))
-        self.token_var = (ctk.StringVar if HAS_CTK else tk.StringVar)(value=self.config.get("token", ""))
+        self.token_var = (ctk.StringVar if HAS_CTK else tk.StringVar)(
+            value=self.config.get("token", "") or load_global_token()
+        )
         _label(f, "저장소 주소").pack(anchor="w", padx=14)
         _entry(f, self.repo_var).pack(fill="x", padx=14, pady=(0, 8))
         _label(f, "Personal Access Token").pack(anchor="w", padx=14)
@@ -285,6 +315,9 @@ class SettingsWindow:
         self.config["repo"] = self.repo_var.get().strip()
         self.config["token"] = self.token_var.get().strip()
         save_config(self.config)
+        # 여기서 직접 입력한 토큰은 공용 파일에도 즉시 반영해, 다른 PC 앱이 바로 재사용하게 한다
+        if self.config["token"]:
+            save_global_token(self.config["token"])
         threading.Thread(target=self._sync_worker, daemon=True).start()
 
     def _sync_worker(self):
